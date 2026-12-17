@@ -58,7 +58,8 @@ an entry, `←` `→` (or a click) switch sub-tabs, `Esc` goes back.
 
 **YouTube**
 - **My recommendations** (your home feed, in YouTube's own order, only your
-  channels; `t` switches to everything YouTube recommends, as in the browser), **Discover** (this week's most watched videos on your topics,
+  channels; `t` switches to everything YouTube recommends, as in the browser;
+  `f` switches the personalized Home filter on/off over the original feed), **Discover** (this week's most watched videos on your topics,
   e.g. `rust, nba, jazz`, outside your channels and your history), **Subscriptions** (newest from your
   channels, live and upcoming first), **My channels**, **Discover channels**
   (YouTube's picks from channels you don't follow yet)
@@ -264,7 +265,9 @@ it (each with its key). Hold Shift to select text.
 
 In lists: `↑↓` / `jk`, `←→` sub-tabs, `Enter`, `Esc` to go back, `Tab` menu ↔ list,
 `l` watch later (tubetui's own list), `w` save to YouTube's Watch later, `s` subscribe, `g` / `G` like / dislike, `d` download, `c` channel, `a` play as
-audio only. In **My playlists**, `x` takes a video out of the open list, after asking. In **History** `x` removes the video; in **Downloads** it cancels
+audio only. In **Home**, `t` changes between only my channels and all of
+YouTube's recommendations, and `f` switches between the filtered Home and the
+original feed without the custom filter. In **My playlists**, `x` takes a video out of the open list, after asking. In **History** `x` removes the video; in **Downloads** it cancels
 the download (or forgets a finished one). In **My videos**
 and **My music**: `space` marks files, `x` / `Del` moves the marked ones (or
 the selected one) to the system trash, after asking. `o` sorts the files by
@@ -366,6 +369,14 @@ favorites_first = true   # my most watched channels first in Subscriptions and M
 keep_history = true      # false: tubetui writes no history, resume points or watched marks (what is saved stays)
 home_all = false         # My recommendations: only my channels, or all YouTube recommends (t switches)
 
+[home]                   # personalized Home filter (also editable in Settings → Lists and search)
+include = []             # interests / keywords to keep (title, channel or channel id; empty = all)
+exclude = []             # words to drop (title, channel or channel id; case-insensitive substring)
+exclude_channels = []    # channel names or ids to drop
+hide_shorts = false      # true: hide Shorts in the filtered Home (duration <= 60 s, /shorts/, #shorts)
+filtered = true          # true: filtered Home; false: original YouTube feed without the custom filter (f toggles)
+open_on_start = true     # open Home when tubetui starts (with a login)
+
 [network]
 proxy = ""               # "http://host:port" (or user:pass@host:port) for everything; HTTP only, no SOCKS
 
@@ -374,6 +385,52 @@ startup = true
 pages = true
 dialogs = true
 ```
+
+## Personalized Home
+
+With a login, tubetui opens **Home** on startup. It uses YouTube's real home
+feed (the same recommendations `My recommendations` already fetches with
+yt-dlp and your session cookies; no AI model is involved), then applies a
+light local keyword filter:
+
+- **Interests / include**: if set, a video must match at least one keyword in
+  its title, channel name or channel id (case-insensitive substring).
+- **Exclude words**: drop videos whose title, channel or channel id contain a
+  word (`exclude`).
+- **Exclude channels**: drop channel names or channel ids (`exclude_channels`).
+- **Hide Shorts**: leave out Shorts detected by duration `<= 60 s`, a
+  `/shorts/` address (YouTube's flag/URL) or `#shorts` in the title.
+- **Filter on/off**: `filtered = false` shows the original YouTube feed
+  without the custom filter.
+
+All filters are editable from the app: **Settings → Lists and search**
+(`Home interests`, `Home words to avoid`, `Home channels to avoid`,
+`Hide Shorts in Home`). Changes are saved to `~/.config/tubetui/config.toml`
+(or the platform config directory) under `[home]`; you can also edit that
+section by hand while tubetui is closed or use **Settings → Edit config.toml**.
+An empty list clears that rule.
+
+Shortcuts on **Home**:
+
+- `f`: toggle between the filtered Home and the original feed unfiltered (the
+  choice is saved as `[home] filtered`; no refetch is needed).
+- `t`: toggle between only my channels and all of YouTube's recommendations
+  (the existing `[ui] home_all` setting).
+- `v`: show/hide watched videos; `/` searches YouTube.
+
+Limitations:
+
+- Recommendations need a YouTube login (browser session or imported
+  `cookies.txt`). Without it Home cannot load YouTube's feed and asks you to
+  pick a browser in Settings; if the cookie copy goes stale, re-read the login
+  in Settings.
+- Filtering is local and simple (case-insensitive substring matching, no
+  semantic understanding); it only affects Home, not other lists/searches.
+- Shorts detection is a heuristic: a regular video of 60 seconds or less is
+  treated as a Short too, and YouTube's feed format/titles can vary.
+- The upstream scope setting still applies: by default Home keeps only your
+  channels; press `t` (or set `[ui] home_all = true`) to filter all of
+  YouTube's recommendations.
 
 ## Your own shortcuts
 

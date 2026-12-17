@@ -76,7 +76,7 @@ pub const IN_LISTS: &[(&str, Text)] = &[
     ("Esc h  ← →", Text::new("volver · ← → cambian de solapa", "back · ← → switch sub-tabs")),
     ("Tab  < > { }", Text::new("ir al menú · ancho de columnas", "go to the menu · column widths")),
     ("/", Text::new("buscar · en archivos e historial: filtrar", "search · in files and history: filter")),
-    ("v  t  o", Text::new("vistos · t: todo o lo mío · o: ordenar", "watched · t: all or mine · o: sort")),
+    ("v t o f", Text::new("vistos · t: todo o lo mío · o: ordenar", "watched · t: all or mine · o: sort")),
     ("espacio m r", Text::new("marcar · mover · renombrar archivos", "mark · move · rename files")),
     ("x  Supr", Text::new("papelera (pide s) · Historial: quitarlo", "trash (asks y) · History: remove it")),
 ];
@@ -375,6 +375,7 @@ fn lists(code: KeyCode) -> Option<Action> {
         KeyCode::Char('x') | KeyCode::Delete => Some(Action::Trash),
         KeyCode::Char('v') => Some(Action::ToggleWatched),
         KeyCode::Char('t') => Some(Action::ToggleHomeAll),
+        KeyCode::Char('f') => Some(Action::ToggleHomeFilter),
         KeyCode::Char('o') => Some(Action::CycleSort),
         KeyCode::Char('m') => Some(Action::MoveFiles),
         KeyCode::Char('r') => Some(Action::Rename),

@@ -24,6 +24,7 @@ pub struct Config {
     pub effects: EffectsConfig,
     pub network: NetworkConfig,
     pub ai: AiConfig,
+    pub home: HomeConfig,
     /// My own shortcuts: `action = "key"`, e.g. `close_tab = "x"` (see
     /// `keymap::NAMED`).
     pub keys: std::collections::BTreeMap<String, String>,
@@ -40,6 +41,39 @@ pub struct AiConfig {
     pub model: String,
     /// Name of the environment variable that holds the API key, if the service wants one.
     pub key_env: String,
+}
+
+/// The personalized Home: a light filter over YouTube's own recommendations.
+/// Every field has a default, so an old `config.toml` keeps working.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HomeConfig {
+    /// Interests / keywords to keep; a video must match at least one.
+    /// Empty keeps every video (the other filters still apply).
+    pub include: Vec<String>,
+    /// Words that drop a video (title, channel or channel id).
+    pub exclude: Vec<String>,
+    /// Channel names or ids that drop a video.
+    pub exclude_channels: Vec<String>,
+    /// Leave Shorts out of the filtered Home (duration <= 60 s, `/shorts/`, `#shorts`).
+    pub hide_shorts: bool,
+    /// Filtered Home (`f` switches to the original, unfiltered feed).
+    pub filtered: bool,
+    /// Open the personalized Home when the app starts.
+    pub open_on_start: bool,
+}
+
+impl Default for HomeConfig {
+    fn default() -> Self {
+        Self {
+            include: Vec::new(),
+            exclude: Vec::new(),
+            exclude_channels: Vec::new(),
+            hide_shorts: false,
+            filtered: true,
+            open_on_start: true,
+        }
+    }
 }
 
 impl Default for AiConfig {
@@ -786,6 +820,26 @@ mod tests {
         assert_eq!(Language::Subtitles.next(), Language::Original);
         assert_eq!(Language::Original.next(), Language::Dubbed);
         assert_eq!(Language::Dubbed.next(), Language::Subtitles);
+    }
+
+    #[test]
+    fn home_filters_load_and_round_trip_from_toml() {
+        let c = Config::from_toml(
+            "[home]\ninclude = [\"rust\", \"jazz\"]\nexclude = [\"spoiler\"]\nexclude_channels = [\"UCbad\"]\nhide_shorts = true\nfiltered = false\nopen_on_start = false\n",
+        )
+        .unwrap();
+        assert_eq!(c.home.include, ["rust", "jazz"]);
+        assert_eq!(c.home.exclude, ["spoiler"]);
+        assert_eq!(c.home.exclude_channels, ["UCbad"]);
+        assert!(c.home.hide_shorts && !c.home.filtered && !c.home.open_on_start);
+        let path = temp_dir("home").join("config.toml");
+        let list: toml_edit::Array = ["rust", "jazz"].into_iter().collect();
+        set_value(&path, "home", "include", list).unwrap();
+        set_value(&path, "home", "hide_shorts", true).unwrap();
+        let loaded = Config::load(&path).unwrap();
+        assert_eq!(loaded.home.include, ["rust", "jazz"]);
+        assert!(loaded.home.hide_shorts);
+        assert!(loaded.home.filtered && loaded.home.open_on_start, "defaults for the rest");
     }
 
     #[test]

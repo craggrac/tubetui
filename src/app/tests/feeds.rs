@@ -180,3 +180,85 @@ fn my_recommendations_are_kept_for_a_minute() {
     s.clock += 1;
     assert!(matches!(open(&mut s, Section::Inicio).first(), Some(Effect::Load { .. })));
 }
+
+#[test]
+fn home_filter_includes_excludes_and_f_toggles_the_original_feed() {
+    let mut s = state();
+    s.config.session.browser = "brave".into();
+    s.config.ui.home_all = true;
+    s.config.home.include = vec!["rust".into()];
+    s.config.home.exclude = vec!["clickbait".into()];
+    s.config.home.exclude_channels = vec!["UCbad".into()];
+    s.config.home.hide_shorts = true;
+    s.update(Action::SubsLoaded(HashSet::from(["UCa".to_string()])));
+    let keep = |id: &str, title: &str, channel_id: &str, duration: u32| Video {
+        duration: Some(duration),
+        title: title.into(),
+        channel: format!("chan {channel_id}"),
+        channel_id: Some(channel_id.into()),
+        ..video(id)
+    };
+    let feed = vec![
+        keep("a", "Rust moderno", "UCa", 600),
+        keep("b", "Rust clickbait", "UCa", 600),
+        keep("c", "Rust de canal malo", "UCbad", 600),
+        keep("d", "Rust Short", "UCa", 45),
+        keep("e", "Jazz suave", "UCa", 600),
+    ];
+    let load = |s: &mut State, effects: Vec<Effect>| {
+        let id = match effects.as_slice() {
+            [Effect::Load { id, source: Source::Recommended, .. }, ..] => *id,
+            other => panic!("{other:?}"),
+        };
+        s.update(Action::Loaded(id, Ok(Items::Videos(feed.clone()))));
+    };
+    let ids = |s: &State| match &s.listing().unwrap().items {
+        Items::Videos(videos) => videos.iter().map(|v| v.id.clone()).collect::<Vec<_>>(),
+        _ => panic!(),
+    };
+    let effects = open(&mut s, Section::Inicio);
+    load(&mut s, effects);
+    assert_eq!(ids(&s), ["a"]);
+    assert!(s.status.contains("filtrados"), "{}", s.status);
+    // `f`: original feed unfiltered, saved to [home].
+    let effects = s.update(Action::ToggleHomeFilter);
+    assert_eq!(effects, [saved("home", "filtered", SettingValue::Bool(false))]);
+    assert_eq!(ids(&s), ["a", "b", "c", "d", "e"]);
+    assert!(s.status.contains("feed original sin filtro"), "{}", s.status);
+    // `f` again: filtered home without asking YouTube again.
+    let effects = s.update(Action::ToggleHomeFilter);
+    assert_eq!(effects, [saved("home", "filtered", SettingValue::Bool(true))]);
+    assert_eq!(ids(&s), ["a"]);
+}
+
+#[test]
+fn home_filters_are_editable_from_settings_and_saved() {
+    let mut s = state();
+    assert!(change(&mut s, Setting::HomeInclude).is_empty());
+    assert_eq!(s.prompt, Some(Prompt::HomeInclude));
+    type_text(&mut s, "rust, jazz");
+    assert_eq!(
+        s.update(Action::Enter),
+        [saved("home", "include", SettingValue::List(vec!["rust".into(), "jazz".into()]))]
+    );
+    assert_eq!(s.config.home.include, ["rust", "jazz"]);
+    assert_eq!(s.setting_value(Setting::HomeInclude), "rust, jazz");
+
+    assert!(change(&mut s, Setting::HomeExclude).is_empty());
+    type_text(&mut s, "spoiler");
+    assert_eq!(
+        s.update(Action::Enter),
+        [saved("home", "exclude", SettingValue::List(vec!["spoiler".into()]))]
+    );
+    assert!(change(&mut s, Setting::HomeExcludeChannels).is_empty());
+    type_text(&mut s, "Canal Malo");
+    assert_eq!(
+        s.update(Action::Enter),
+        [saved("home", "exclude_channels", SettingValue::List(vec!["Canal Malo".into()]))]
+    );
+    assert_eq!(
+        change(&mut s, Setting::HomeHideShorts),
+        [saved("home", "hide_shorts", SettingValue::Bool(true))]
+    );
+    assert_eq!(s.setting_value(Setting::HomeHideShorts), "sí");
+}

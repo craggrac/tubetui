@@ -195,12 +195,59 @@ Los comandos globales llevan el **prefijo `Ctrl+y`** (como tmux): apretá
 En las listas: `↑↓` / `jk`, `←→` sub-pestañas, `Enter`, `Esc` vuelve, `Tab`
 menú ↔ lista, `l` ver después, `w` guardar en Ver después de YouTube, `s`
 suscribirse, `g` / `G` me gusta / no me gusta, `d` descargar (`D` elige la
-calidad), `c` canal, `a` solo audio.
+calidad), `c` canal, `a` solo audio. En **Inicio**, `t` alterna entre solo mis
+canales y todo YouTube, y `f` alterna entre la home filtrada y el feed
+original sin filtro.
 
 Mirando: `espacio` pausa, `←→` avanzar, `↑↓` volumen, `m` silencio, `j`
 subtítulos, `i` original / subtítulos / doblado, `v` calidad, `b` códec, `f`
 pantalla completa, `[` `]` capítulos, `a` audio ⇄ video, `PgUp` `PgDn`
 comentarios.
+
+## Home personalizada
+
+Con sesión iniciada, tubetui abre **Inicio** al arrancar. Usa el feed real de
+recomendaciones de YouTube (el mismo que ya busca *Mis recomendados* con
+yt-dlp y tus cookies; sin modelo de IA) y le aplica un filtro liviano de
+palabras clave:
+
+- **Intereses / incluir**: si hay palabras, el video debe coincidir con al
+  menos una en el título, el canal o el id del canal (subcadena, sin distinguir
+  mayúsculas).
+- **Palabras a evitar**: quita videos cuyo título, canal o id de canal
+  contengan alguna (`exclude`).
+- **Canales a evitar**: quita nombres o ids de canales (`exclude_channels`).
+- **Ocultar Shorts**: detecta Shorts por duración `<= 60 s`, dirección
+  `/shorts/` o `#shorts` en el título.
+- **Filtro sí/no**: `filtered = false` muestra el feed original de YouTube sin
+  el filtro propio.
+
+Todo se edita desde **Ajustes → Listas y búsqueda** (`Intereses de Inicio`,
+`Palabras a evitar en Inicio`, `Canales a evitar en Inicio`, `Ocultar Shorts
+en Inicio`) y se guarda en `~/.config/tubetui/config.toml` (o el directorio de
+configuración de tu sistema) en la sección `[home]`; una lista vacía quita esa
+regla. También podés editar el archivo a mano o desde **Ajustes → Editar
+config.toml**.
+
+Atajos en **Inicio**:
+
+- `f`: alterna entre la home filtrada y el feed original sin filtro (se guarda
+  en `[home] filtered`, sin volver a pedir el feed a YouTube).
+- `t`: alterna entre solo mis canales y todo lo que recomienda YouTube (la
+  opción existente `[ui] home_all`).
+- `v`: ver u ocultar los vistos; `/` busca en YouTube.
+
+Limitaciones:
+
+- Las recomendaciones dependen de una sesión de YouTube (navegador o
+  `cookies.txt` importado). Sin sesión Inicio no puede cargar el feed y pide
+  elegir un navegador en Ajustes; si la cookie vence, releé la sesión.
+- El filtro es local y simple (subcadenas, sin comprensión semántica) y solo
+  afecta a Inicio, no a otras listas ni búsquedas.
+- La detección de Shorts es aproximada: un video normal de 60 segundos o menos
+  también cuenta como Short.
+- Por defecto Inicio conserva solo tus canales (como antes); `t` o
+  `[ui] home_all = true` pasan a todas las recomendaciones de YouTube.
 
 ## Configuración
 

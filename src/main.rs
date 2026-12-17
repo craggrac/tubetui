@@ -20,7 +20,7 @@ use ratatui::crossterm::execute;
 use ratatui::layout::Rect;
 
 use tubetui::anim::Animations;
-use tubetui::app::{Action, Divider, DownloadQuality, Effect, Playback, PlayerCommand, SettingValue, State};
+use tubetui::app::{Action, Divider, DownloadQuality, Effect, Playback, PlayerCommand, Section, SettingValue, State};
 use tubetui::config::{self, Config, PROXY_VARS, PlayerConfig, PlayerMode};
 use tubetui::fast::Direct;
 use tubetui::domain::{Live, TabId, Video};
@@ -430,6 +430,8 @@ struct Runtime {
     grid_checked: Option<Instant>,
     /// The terminal lost the focus to another program: overlays hide.
     away: bool,
+    /// Personalized Home still has to open once the login is known at startup.
+    home_on_start: bool,
 }
 
 impl Drop for Runtime {
@@ -459,6 +461,7 @@ fn system_lang() -> Lang {
 
 impl Runtime {
     fn new(config: Config, config_path: Option<PathBuf>, paths: Paths, later: Vec<Video>) -> Self {
+        let home_on_start = config.home.open_on_start;
         let mut state = State::new(config, later);
         state.update(Action::SubsLoaded(store::load_subs(&paths.subs)));
         state.update(Action::LocalChannelsLoaded(store::load_channels(&paths.channels)));
@@ -517,6 +520,7 @@ impl Runtime {
             grid: None,
             grid_checked: None,
             away: false,
+            home_on_start,
         };
         runtime.start_session(false);
         runtime.send(Action::AskBrowser);
@@ -794,12 +798,19 @@ impl Runtime {
                 }
                 let sync_enabled = self.state.config.player.sync_youtube_history;
                 let previous_status = self.history_sync.job.as_ref().map(|_| self.state.status.clone());
-                let effects = self.state.update(action);
+                let session_ready = matches!(&action, Action::SessionReady { .. });
+                let mut effects = self.state.update(action);
                 if previous_status.is_some_and(|status| status != self.state.status) {
                     self.feedback += 1;
                 }
                 if sync_enabled && !self.state.config.player.sync_youtube_history {
                     self.history_sync.invalidate();
+                }
+                if session_ready && self.home_on_start {
+                    self.home_on_start = false;
+                    if self.state.config.home.open_on_start && self.state.logged_in() && self.state.stack.is_empty() {
+                        effects.extend(self.state.update(Action::OpenSection(Section::Inicio.index())));
+                    }
                 }
                 for effect in effects {
                     let t = Instant::now();

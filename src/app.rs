@@ -10,12 +10,13 @@ use std::path::{Path, PathBuf};
 
 use ratatui::crossterm::event::{KeyEvent, KeyEventKind};
 use crate::config::{
-    Config, EffectsConfig, LANGUAGES, Language, NetworkConfig, PlayerMode, SearchStart, codec_name, language_name, next_codec,
-    next_quality,
+    Config, EffectsConfig, HomeConfig, LANGUAGES, Language, NetworkConfig, PlayerMode, SearchStart, codec_name,
+    language_name, next_codec, next_quality,
 };
 use crate::doctor::{Check, Manager};
 use crate::domain::{Channel, Hit, Download, DownloadState, HistoryEntry, Size, TabId, Video, clock, resume_point};
 use crate::fast::Direct;
+use crate::home;
 use crate::i18n::Lang;
 use crate::keymap::KeyContext;
 use crate::media::{LocalFile, MediaKind, parse_dirs};
@@ -255,10 +256,14 @@ pub enum Setting {
     PreferCodec,
     SearchStart,
     Results,
+    HomeInclude,
+    HomeExclude,
+    HomeExcludeChannels,
+    HomeHideShorts,
 }
 
 impl Setting {
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 53] = [
         Self::Browser,
         Self::ImportCookies,
         Self::Refresh,
@@ -308,6 +313,10 @@ impl Setting {
         Self::PreferCodec,
         Self::SearchStart,
         Self::Results,
+        Self::HomeInclude,
+        Self::HomeExclude,
+        Self::HomeExcludeChannels,
+        Self::HomeHideShorts,
     ];
 
     pub fn label(self, lang: Lang) -> &'static str {
@@ -367,6 +376,13 @@ impl Setting {
             Self::AutoUpdate => ("Actualizar sola cuando haya una nueva", "Install new versions automatically"),
             Self::Rollback => ("Volver a la versión anterior", "Go back to the previous version"),
             Self::EditFile => ("Editar config.toml", "Edit config.toml"),
+            Self::HomeInclude => ("Intereses de Inicio (palabras clave)", "Home interests (keywords)"),
+            Self::HomeExclude => ("Palabras a evitar en Inicio", "Home words to avoid"),
+            Self::HomeExcludeChannels => ("Canales a evitar en Inicio", "Home channels to avoid"),
+            Self::HomeHideShorts => (
+                "Ocultar Shorts en Inicio (≤60 s, /shorts/, #shorts)",
+                "Hide Shorts in Home (≤60 s, /shorts/, #shorts)",
+            ),
         };
         lang.pick(es, en)
     }
@@ -407,7 +423,10 @@ impl SettingsGroup {
                 Language, SubLang, Quality, VideoMode, FastPlayback, OneVideo, RestoreTabs, Autoplay, BackgroundAudio,
                 SponsorBlock, Voice, PreferCodec,
             ],
-            Self::Lists => &[HideWatched, HideShorts, HideRelated, HideComments, FavoritesFirst, NotifyNew, DiscoverTopics, Invidious, SearchStart, Results],
+            Self::Lists => &[
+                HideWatched, HideShorts, HideRelated, HideComments, FavoritesFirst, NotifyNew, DiscoverTopics,
+                HomeInclude, HomeExclude, HomeExcludeChannels, HomeHideShorts, Invidious, SearchStart, Results,
+            ],
             Self::Look => &[AppLang, Theme, Icons, Border, Thumbnails, Mouse, Keys, Splash, FxStartup, FxPages, FxDialogs],
             Self::Files => &[VideoDirs, MusicDirs, DownloadDir, Proxy],
             Self::App => &[CheckUpdates, UpdateNow, AutoUpdate, Rollback, SystemCheck, EditFile],
@@ -463,6 +482,12 @@ pub enum Prompt {
     MediaDirs(MediaKind),
     /// Comma-separated topics for "Descubrir".
     Topics,
+    /// Comma-separated Home interests / keywords.
+    HomeInclude,
+    /// Comma-separated Home words to avoid.
+    HomeExclude,
+    /// Comma-separated Home channels to avoid.
+    HomeExcludeChannels,
     /// The HTTP proxy; empty takes it away.
     Proxy,
     /// The Invidious instance to search through; empty goes straight to YouTube.
@@ -1074,6 +1099,8 @@ pub enum Action {
     ToggleWatched,
     /// "Mis recomendados": only my channels, or everything YouTube recommends.
     ToggleHomeAll,
+    /// Home: filtered feed (`[home]`) or the original feed as YouTube sends it.
+    ToggleHomeFilter,
     /// Local files: sort by folder, name or size (largest first).
     CycleSort,
     /// GitHub has a newer version (and how to get it here).
@@ -1948,6 +1975,13 @@ impl State {
                 "" => self.tr("ninguno", "none").into(),
                 proxy => hide_password(proxy),
             },
+            Setting::HomeInclude => list_value(&self.config.home.include, self.tr("ninguno", "none")),
+            Setting::HomeExclude => list_value(&self.config.home.exclude, self.tr("ninguno", "none")),
+            Setting::HomeExcludeChannels => list_value(&self.config.home.exclude_channels, self.tr("ninguno", "none")),
+            Setting::HomeHideShorts => {
+                let (es, en) = on_off(self.config.home.hide_shorts);
+                self.tr(es, en).into()
+            }
         }
     }
 
@@ -2140,6 +2174,7 @@ impl State {
                 let session_changed = config.session != self.config.session;
                 self.home_cache = None;
                 self.config = config;
+                self.refilter_watched();
                 self.status = self.tr("Configuración recargada", "Settings reloaded").into();
                 if session_changed {
                     return vec![Effect::StartSession { force: true }];
@@ -2198,6 +2233,19 @@ impl State {
                 return effects;
             }
             Action::ToggleHomeAll => {}
+            Action::ToggleHomeFilter if self.listing().is_some_and(|l| l.home) => {
+                self.config.home.filtered = !self.config.home.filtered;
+                self.refilter_watched();
+                let count = self.listing().map_or(0, |l| l.items.len());
+                let title = self.listing().map(|l| l.title.clone()).unwrap_or_default();
+                self.status = format!("{title} · {count} · {}", self.home_mode());
+                return vec![Effect::SaveSetting {
+                    table: "home",
+                    key: "filtered",
+                    value: SettingValue::Bool(self.config.home.filtered),
+                }];
+            }
+            Action::ToggleHomeFilter => {}
             Action::CycleSort => {
                 if self.active == 0
                     && let Some(listing) = self.stack.last_mut().filter(|l| l.sortable())
@@ -2782,10 +2830,10 @@ impl State {
             }
             Section::Inicio if self.home_is_fresh() => {
                 let Some((_, mut listing)) = self.home_cache.clone() else { return Vec::new() };
-                filter_watched(&mut listing, &self.watched, self.show_watched);
+                filter_watched(&mut listing, &self.watched, self.show_watched, Some(&self.config.home));
                 self.pending = None;
                 self.loading = None;
-                self.status = format!("{} · {}", listing.title, listing.items.len());
+                self.status = format!("{} · {} · {}", listing.title, listing.items.len(), self.home_mode());
                 self.show(listing);
                 Vec::new()
             }
@@ -3164,6 +3212,27 @@ impl State {
                 self.start_prompt(Prompt::Proxy, current);
                 Vec::new()
             }
+            Setting::HomeInclude => {
+                let current = self.config.home.include.join(", ");
+                self.start_prompt(Prompt::HomeInclude, current);
+                Vec::new()
+            }
+            Setting::HomeExclude => {
+                let current = self.config.home.exclude.join(", ");
+                self.start_prompt(Prompt::HomeExclude, current);
+                Vec::new()
+            }
+            Setting::HomeExcludeChannels => {
+                let current = self.config.home.exclude_channels.join(", ");
+                self.start_prompt(Prompt::HomeExcludeChannels, current);
+                Vec::new()
+            }
+            Setting::HomeHideShorts => {
+                self.config.home.hide_shorts = !self.config.home.hide_shorts;
+                self.refilter_watched();
+                self.status = self.home_mode();
+                save("home", "hide_shorts", SettingValue::Bool(self.config.home.hide_shorts))
+            }
             Setting::EditFile => vec![Effect::EditConfig],
         }
     }
@@ -3268,7 +3337,18 @@ impl State {
     fn submit(&mut self, prompt: Prompt) -> Vec<Effect> {
         let query = self.query.trim().to_owned();
         if query.is_empty()
-            && !matches!(prompt, Prompt::DownloadDir | Prompt::MediaDirs(_) | Prompt::Topics | Prompt::Proxy | Prompt::Invidious | Prompt::Filter)
+            && !matches!(
+                prompt,
+                Prompt::DownloadDir
+                    | Prompt::MediaDirs(_)
+                    | Prompt::Topics
+                    | Prompt::HomeInclude
+                    | Prompt::HomeExclude
+                    | Prompt::HomeExcludeChannels
+                    | Prompt::Proxy
+                    | Prompt::Invidious
+                    | Prompt::Filter
+            )
         {
             return Vec::new();
         }
@@ -3389,6 +3469,28 @@ impl State {
                     effects.extend(self.discover());
                 }
                 effects
+            }
+            Prompt::HomeInclude | Prompt::HomeExclude | Prompt::HomeExcludeChannels => {
+                let list = parse_dirs(&query);
+                let key = match prompt {
+                    Prompt::HomeInclude => {
+                        self.config.home.include = list.clone();
+                        "include"
+                    }
+                    Prompt::HomeExclude => {
+                        self.config.home.exclude = list.clone();
+                        "exclude"
+                    }
+                    Prompt::HomeExcludeChannels => {
+                        self.config.home.exclude_channels = list.clone();
+                        "exclude_channels"
+                    }
+                    _ => unreachable!(),
+                };
+                self.home_cache = None;
+                self.refilter_watched();
+                self.status = self.home_mode();
+                vec![Effect::SaveSetting { table: "home", key, value: SettingValue::List(list) }]
             }
         }
     }
@@ -3547,10 +3649,15 @@ impl State {
             && let Items::Videos(videos) = &listing.items
         {
             listing.all = Some(videos.clone());
-            let hidden = filter_watched(&mut listing, &self.watched, self.show_watched);
+            let (hidden, filtered) =
+                filter_watched(&mut listing, &self.watched, self.show_watched, Some(&self.config.home));
             if hidden > 0 {
                 let note = self.tr("vistos ocultos (v los muestra)", "watched hidden (v shows them)");
                 self.status = format!("{} · {} · {hidden} {note}", listing.title, listing.items.len());
+            }
+            if filtered > 0 && listing.home {
+                let note = self.tr("filtrados por tu home (f: feed original)", "filtered by your Home (f: original feed)");
+                self.status = format!("{} · {} {note}", self.status, filtered);
             }
         }
         if listing.home {
@@ -3618,7 +3725,11 @@ impl State {
     /// Hides or shows the watched videos of every feed.
     fn refilter_watched(&mut self) {
         for listing in &mut self.stack {
-            filter_watched(listing, &self.watched, self.show_watched);
+            if listing.kind == ListKind::Feed {
+                filter_watched(listing, &self.watched, self.show_watched, Some(&self.config.home));
+            } else {
+                filter_watched(listing, &self.watched, self.show_watched, None);
+            }
         }
     }
 
@@ -3861,6 +3972,11 @@ impl State {
                     items.push(item("Solo de mis canales", "Only my channels", "t", Action::ToggleHomeAll));
                 } else if listing.home {
                     items.push(item("Todo, como YouTube", "All, as on YouTube", "t", Action::ToggleHomeAll));
+                }
+                if listing.home && self.config.home.filtered {
+                    items.push(item("Ver el feed original sin filtro", "Show the original feed unfiltered", "f", Action::ToggleHomeFilter));
+                } else if listing.home {
+                    items.push(item("Ver la home filtrada", "Show the filtered Home", "f", Action::ToggleHomeFilter));
                 }
                 if listing.kind == ListKind::History {
                     items.push(item("Quitar del historial", "Remove from history", "x", Action::Trash));
@@ -4648,15 +4764,21 @@ impl State {
     }
 
     /// What "Mis recomendados" shows, and how to switch.
-    fn home_mode(&self) -> &'static str {
-        if self.config.ui.home_all {
+    fn home_mode(&self) -> String {
+        let scope = if self.config.ui.home_all {
             self.tr(
                 "todo lo que recomienda YouTube (t: solo mis canales)",
                 "all YouTube recommends (t: only my channels)",
             )
         } else {
             self.tr("solo de mis canales (t: todo, como YouTube)", "only my channels (t: all, as on YouTube)")
-        }
+        };
+        let filter = if self.config.home.filtered {
+            self.tr("filtro propio activo (f: feed original)", "custom filter on (f: original feed)")
+        } else {
+            self.tr("feed original sin filtro (f: filtrar)", "original feed unfiltered (f: filter)")
+        };
+        format!("{scope} · {filter}")
     }
 
     /// "Historial": what I watched in tubetui and on YouTube, newest first.
@@ -5271,8 +5393,13 @@ impl State {
 
 /// A feed's videos without the watched ones (unless `show`), keeping the
 /// selection on the same video; how many it hides.
-fn filter_watched(listing: &mut Listing, watched: &HashSet<String>, show: bool) -> usize {
-    let Some(all) = &listing.all else { return 0 };
+fn filter_watched(
+    listing: &mut Listing,
+    watched: &HashSet<String>,
+    show: bool,
+    home: Option<&HomeConfig>,
+) -> (usize, usize) {
+    let Some(all) = &listing.all else { return (0, 0) };
     let current = match &listing.items {
         Items::Videos(videos) => videos.get(listing.selected).map(|v| v.id.clone()),
         _ => None,
@@ -5281,14 +5408,36 @@ fn filter_watched(listing: &mut Listing, watched: &HashSet<String>, show: bool) 
         Some((_, members)) => v.channel_id.as_ref().is_some_and(|c| members.contains(c)),
         None => true,
     };
-    let videos: Vec<Video> =
-        all.iter().filter(|v| in_group(v) && (show || !watched.contains(&v.id))).cloned().collect();
-    let hidden = all.iter().filter(|v| in_group(v)).count() - videos.len();
+    let home = home.filter(|_| listing.home);
+    let mut hidden_watched = 0;
+    let mut hidden_home = 0;
+    let mut videos = Vec::new();
+    for v in all.iter().filter(|v| in_group(v)) {
+        if let Some(config) = home
+            && !home::matches(v, config)
+        {
+            hidden_home += 1;
+            continue;
+        }
+        if !show && watched.contains(&v.id) {
+            hidden_watched += 1;
+            continue;
+        }
+        videos.push(v.clone());
+    }
     listing.selected = current
         .and_then(|id| videos.iter().position(|v| v.id == id))
         .unwrap_or(listing.selected.min(videos.len().saturating_sub(1)));
     listing.items = Items::Videos(videos);
-    hidden
+    (hidden_watched, hidden_home)
+}
+
+fn list_value(items: &[String], none: &str) -> String {
+    if items.is_empty() {
+        none.into()
+    } else {
+        items.join(", ")
+    }
 }
 
 fn dirs_label(dirs: &[String], default: &str, lang: Lang) -> String {
